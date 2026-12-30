@@ -1,0 +1,549 @@
+using UnityEngine;
+using System.Collections.Generic;
+
+public class Cheat : MonoBehaviour
+{
+    public static Cheat I;
+
+    // ================= НАСТРОЙКИ =================
+    [Header("ESP")]
+    public bool  espEnabled    = true;
+    public bool  espPlayer     = true;
+    public bool  espMonster    = true;
+    public float espDistance   = 500f;
+
+    [Header("Фарм денег")]
+    public bool farmMoney      = false;
+    public int  monsterReward  = 50;
+
+    [Header("Деньги (визуально)")]
+    public int  money          = 0;
+    public int  addMoneyAmount = 1000;
+
+    // ================= КЛАВИШИ =================
+    public KeyCode keyToggleMenu    = KeyCode.Insert;
+    public KeyCode keyToggleESP     = KeyCode.F1;
+    public KeyCode keyFarmMoney     = KeyCode.F2;
+    public KeyCode keyAddMoney      = KeyCode.F3;
+
+    // ================= ВНУТРЕННЕЕ =================
+    private Camera cam;
+    private bool menuOpen = true;
+    private Rect menuRect = new Rect(60, 60, 420, 480);
+    private Vector2 dragOffset;
+    private bool dragging;
+
+    private KeyCode pendingBind = KeyCode.None;
+    private int pendingBindId = -1; // 0..3
+
+    private readonly HashSet<Transform> knownMonsters = new HashSet<Transform>();
+
+    // Цвета
+    private static readonly Color ColBg     = new Color(0.07f, 0.08f, 0.11f, 0.96f);
+    private static readonly Color ColHeader = new Color(0.11f, 0.13f, 0.19f, 1f);
+    private static readonly Color ColAccent = new Color(0.36f, 0.65f, 1.00f, 1f);
+    private static readonly Color ColAccent2= new Color(0.55f, 0.36f, 1.00f, 1f);
+    private static readonly Color ColText   = new Color(0.92f, 0.94f, 0.98f, 1f);
+    private static readonly Color ColSub    = new Color(0.60f, 0.64f, 0.72f, 1f);
+    private static readonly Color ColGreen  = new Color(0.30f, 0.90f, 0.45f, 1f);
+    private static readonly Color ColRed    = new Color(0.95f, 0.35f, 0.35f, 1f);
+
+    private Texture2D white, gradient;
+    private GUIStyle stTitle, stLabel, stSub, stBtn, stBtnOn, stSection, stValue;
+
+    // ============================================================
+    void Awake()
+    {
+        I = this;
+        cam = Camera.main;
+        BuildTextures();
+    }
+
+    void BuildTextures()
+    {
+        white = new Texture2D(1, 1);
+        white.SetPixel(0, 0, Color.white);
+        white.Apply();
+
+        // вертикальный градиент для шапки/кнопок
+        int h = 64;
+        gradient = new Texture2D(1, h);
+        for (int y = 0; y < h; y++)
+        {
+            float t = y / (float)(h - 1);
+            gradient.SetPixel(0, y, Color.Lerp(ColAccent2, ColAccent, t));
+        }
+        gradient.Apply();
+    }
+
+    void BuildStyles()
+    {
+        if (stTitle == null)
+        {
+            stTitle = new GUIStyle(GUI.skin.label);
+            stTitle.fontSize = 18; stTitle.fontStyle = FontStyle.Bold;
+            stTitle.normal.textColor = ColText;
+            stTitle.alignment = TextAnchor.MiddleLeft;
+
+            stSection = new GUIStyle(GUI.skin.label);
+            stSection.fontSize = 12; stSection.fontStyle = FontStyle.Bold;
+            stSection.normal.textColor = ColAccent;
+
+            stLabel = new GUIStyle(GUI.skin.label);
+            stLabel.fontSize = 13; stLabel.normal.textColor = ColText;
+
+            stSub = new GUIStyle(GUI.skin.label);
+            stSub.fontSize = 11; stSub.normal.textColor = ColSub;
+
+            stValue = new GUIStyle(GUI.skin.label);
+            stValue.fontSize = 13; stValue.fontStyle = FontStyle.Bold;
+            stValue.normal.textColor = ColText;
+            stValue.alignment = TextAnchor.MiddleRight;
+
+            stBtn = new GUIStyle(GUI.skin.button);
+            stBtn.fontSize = 12; stBtn.fontStyle = FontStyle.Bold;
+            stBtn.normal.textColor = ColText;
+            stBtn.hover.textColor = Color.white;
+            stBtn.alignment = TextAnchor.MiddleCenter;
+            stBtn.border = new RectOffset(0, 0, 0, 0);
+            stBtn.padding = new RectOffset(8, 8, 6, 6);
+
+            stBtnOn = new GUIStyle(stBtn);
+            stBtnOn.normal.textColor = Color.white;
+        }
+    }
+
+    // ============================================================
+    void Update()
+    {
+        if (cam == null) cam = Camera.main;
+        BuildStyles();
+
+        // Назначение клавиши (ждём нажатия)
+        if (pendingBindId >= 0)
+        {
+            if (Input.anyKeyDown)
+            {
+                foreach (KeyCode k in System.Enum.GetValues(typeof(KeyCode)))
+                {
+                    if (Input.GetKeyDown(k) && k != KeyCode.None)
+                    {
+                        SetBind(pendingBindId, k);
+                        pendingBindId = -1;
+                        pendingBind = KeyCode.None;
+                        break;
+                    }
+                }
+            }
+            if (Input.GetMouseButtonDown(1)) pendingBindId = -1; // ПКМ — отмена
+        }
+        else
+        {
+            if (Input.GetKeyDown(keyToggleMenu)) menuOpen = !menuOpen;
+            if (Input.GetKeyDown(keyToggleESP))  espEnabled = !espEnabled;
+            if (Input.GetKeyDown(keyFarmMoney))  farmMoney  = !farmMoney;
+            if (Input.GetKeyDown(keyAddMoney))   money += addMoneyAmount;
+        }
+
+        if (farmMoney) FarmMoneyOnMonsters();
+    }
+
+    void SetBind(int id, KeyCode k)
+    {
+        switch (id)
+        {
+            case 0: keyToggleMenu = k; break;
+            case 1: keyToggleESP  = k; break;
+            case 2: keyFarmMoney  = k; break;
+            case 3: keyAddMoney   = k; break;
+        }
+    }
+
+    KeyCode GetBind(int id)
+    {
+        switch (id)
+        {
+            case 0: return keyToggleMenu;
+            case 1: return keyToggleESP;
+            case 2: return keyFarmMoney;
+            default:return keyAddMoney;
+        }
+    }
+
+    // ================= ФАРМ =================
+    void FarmMoneyOnMonsters()
+    {
+        GameObject[] monsters;
+        try { monsters = GameObject.FindGameObjectsWithTag("Monster"); }
+        catch { return; }
+
+        var alive = new HashSet<Transform>();
+        foreach (var go in monsters)
+        {
+            if (go == null) continue;
+            alive.Add(go.transform);
+            knownMonsters.Add(go.transform);
+        }
+
+        var dead = new List<Transform>();
+        foreach (var t in knownMonsters)
+        {
+            if (t == null || !alive.Contains(t))
+            {
+                money += monsterReward;
+                dead.Add(t);
+            }
+        }
+        foreach (var d in dead) knownMonsters.Remove(d);
+    }
+
+    // ================= ESP =================
+    void OnGUI()
+    {
+        BuildStyles();
+
+        if (espEnabled)
+        {
+            if (espPlayer)  DrawAllByTag("Player",  ColGreen, "PLAYER");
+            if (espMonster) DrawAllByTag("Monster", ColRed,   "MONSTER");
+        }
+
+        // маленький HUD денег
+        var hud = new GUIStyle(stValue);
+        hud.alignment = TextAnchor.UpperLeft;
+        hud.normal.textColor = ColAccent;
+        GUI.Label(new Rect(12, 12, 300, 24), $"$ {money:N0}", hud);
+
+        if (menuOpen) DrawMenu();
+    }
+
+    void DrawAllByTag(string tag, Color c, string label)
+    {
+        GameObject[] objs;
+        try { objs = GameObject.FindGameObjectsWithTag(tag); } catch { return; }
+        foreach (var go in objs)
+            if (go != null && cam != null) DrawESP(go.transform.position, c, label);
+    }
+
+    void DrawESP(Vector3 worldPos, Color c, string label)
+    {
+        Vector3 sp = cam.WorldToScreenPoint(worldPos);
+        if (sp.z < 0) return;
+        float dist = Vector3.Distance(cam.transform.position, worldPos);
+        if (dist > espDistance) return;
+
+        float w = Mathf.Clamp(3000f / Mathf.Max(dist, 1f), 20f, 200f);
+        float h = w * 2f;
+        Rect r = new Rect(sp.x - w / 2f, Screen.height - sp.y - h, w, h);
+        DrawBox(r, c, 2f);
+
+        var ls = new GUIStyle(stLabel);
+        ls.fontSize = 11; ls.alignment = TextAnchor.MiddleCenter;
+        ls.normal.textColor = c;
+        GUI.Label(new Rect(r.x - 30, r.y - 20, r.width + 60, 18),
+                  $"{label}  {Mathf.RoundToInt(dist)}m", ls);
+    }
+
+    void DrawBox(Rect r, Color c, float t)
+    {
+        var old = GUI.color; GUI.color = c;
+        GUI.DrawTexture(new Rect(r.x,      r.y,      r.width, t), white);
+        GUI.DrawTexture(new Rect(r.x,      r.yMax-t, r.width, t), white);
+        GUI.DrawTexture(new Rect(r.x,      r.y,      t, r.height), white);
+        GUI.DrawTexture(new Rect(r.xMax-t, r.y,      t, r.height), white);
+        GUI.color = old;
+    }
+
+    // ============================================================
+    //                  КРАСИВОЕ МЕНЮ
+    // ============================================================
+    void DrawMenu()
+    {
+        // Перетаскивание за шапку
+        HandleDrag();
+
+        // Фон
+        Fill(menuRect, ColBg);
+        // Тонкая рамка
+        Outline(menuRect, new Color(1, 1, 1, 0.06f), 1);
+
+        // Шапка с градиентом
+        Rect header = new Rect(menuRect.x, menuRect.y, menuRect.width, 42);
+        GUI.DrawTexture(header, gradient, ScaleMode.StretchToFill);
+
+        // Заголовок
+        var title = new GUIStyle(stTitle);
+        title.normal.textColor = Color.white;
+        title.padding = new RectOffset(14, 0, 0, 0);
+        GUI.Label(header, "◆  CHEAT MENU", title);
+
+        // Крестик
+        Rect closeBtn = new Rect(menuRect.xMax - 34, menuRect.y + 8, 26, 26);
+        if (HoverButton(closeBtn, ColRed))
+            menuOpen = false;
+        GUI.Label(closeBtn, "✕", CenteredStyle(Color.white, 14, true));
+
+        // ==== Контент ====
+        float y = menuRect.y + 52;
+        float pad = 14;
+        float w = menuRect.width - pad * 2;
+
+        // --- СЕКЦИЯ ESP ---
+        Section(ref y, pad, "ESP  •  ВИДЕНИЕ");
+        RowToggle(ref y, pad, w, "ESP включён", ref espEnabled);
+        RowToggle(ref y, pad, w, "Показывать игрока", ref espPlayer);
+        RowToggle(ref y, pad, w, "Показывать монстра", ref espMonster);
+        RowSlider(ref y, pad, w, "Дистанция", ref espDistance, 50f, 1000f);
+
+        y += 8;
+
+        // --- СЕКЦИЯ ДЕНЬГИ ---
+        Section(ref y, pad, "ДЕНЬГИ  •  ФАРМ");
+        RowToggle(ref y, pad, w, "Фарм на монстрах", ref farmMoney);
+        RowInt   (ref y, pad, w, "Награда за монстра", ref monsterReward, 1, 10000);
+        RowInt   (ref y, pad, w, "Кол-во для выдачи", ref addMoneyAmount, 100, 1000000);
+
+        Rect addRow = new Rect(menuRect.x + pad, y, w, 34);
+        if (GradientButton(addRow, $"ВЫДАТЬ  +{addMoneyAmount:N0} $"))
+            money += addMoneyAmount;
+        y += 42;
+
+        // Текущий баланс
+        Rect balRow = new Rect(menuRect.x + pad, y, w, 26);
+        var l = new GUIStyle(stLabel); l.normal.textColor = ColSub;
+        GUI.Label(balRow, "Текущий баланс (визуально):", l);
+        var v = new GUIStyle(stValue); v.normal.textColor = ColAccent;
+        GUI.Label(balRow, $"$ {money:N0}", v);
+        y += 34;
+
+        // --- СЕКЦИЯ КЛАВИШИ ---
+        Section(ref y, pad, "КЛАВИШИ");
+        BindRow(ref y, pad, w, "Меню",        0);
+        BindRow(ref y, pad, w, "Вкл/выкл ESP",1);
+        BindRow(ref y, pad, w, "Фарм денег",  2);
+        BindRow(ref y, pad, w, "Выдать деньги",3);
+
+        // Кнопка сброса
+        y += 4;
+        Rect resetRow = new Rect(menuRect.x + pad, y, w, 32);
+        if (FlatButton(resetRow, "Сбросить клавиши", ColSub))
+        {
+            keyToggleMenu = KeyCode.Insert;
+            keyToggleESP  = KeyCode.F1;
+            keyFarmMoney  = KeyCode.F2;
+            keyAddMoney   = KeyCode.F3;
+        }
+
+        // Авто-размер окна
+        menuRect.height = (y + 46) - menuRect.y;
+
+        // Подсказка если ждём клавишу
+        if (pendingBindId >= 0)
+        {
+            Rect hint = new Rect(menuRect.x, menuRect.yMax + 8, menuRect.width, 30);
+            Fill(hint, new Color(0.12f, 0.14f, 0.2f, 0.95f));
+            GUI.Label(hint, "  Нажми клавишу...  (ПКМ — отмена)",
+                      CenteredStyle(ColAccent, 12, true));
+        }
+    }
+
+    void HandleDrag()
+    {
+        Rect header = new Rect(menuRect.x, menuRect.y, menuRect.width - 40, 42);
+        Event e = Event.current;
+        if (e.type == EventType.MouseDown && e.button == 0 && header.Contains(e.mousePosition))
+        {
+            dragging = true;
+            dragOffset = e.mousePosition - new Vector2(menuRect.x, menuRect.y);
+            e.Use();
+        }
+        if (dragging && e.type == EventType.MouseDrag)
+        {
+            menuRect.x = e.mousePosition.x - dragOffset.x;
+            menuRect.y = e.mousePosition.y - dragOffset.y;
+            e.Use();
+        }
+        if (e.type == EventType.MouseUp) dragging = false;
+
+        // Не даём уехать за экран
+        menuRect.x = Mathf.Clamp(menuRect.x, -menuRect.width + 80, Screen.width - 80);
+        menuRect.y = Mathf.Clamp(menuRect.y, 0, Screen.height - 40);
+    }
+
+    // ================= UI-ХЕЛПЕРЫ =================
+    void Section(ref float y, float pad, string text)
+    {
+        Rect r = new Rect(menuRect.x + pad, y, menuRect.width - pad * 2, 22);
+        var s = new GUIStyle(stSection);
+        s.normal.textColor = ColAccent;
+        GUI.Label(r, text, s);
+
+        // линия-подчёркивание
+        Fill(new Rect(r.x, r.yMax - 3, r.width, 1), new Color(1, 1, 1, 0.08f));
+        y += 26;
+    }
+
+    void RowToggle(ref float y, float pad, float w, string label, ref bool val)
+    {
+        Rect r = new Rect(menuRect.x + pad, y, w, 30);
+
+        // hover-фон
+        bool hover = r.Contains(Event.current.mousePosition);
+        if (hover) Fill(r, new Color(1, 1, 1, 0.04f));
+
+        GUI.Label(new Rect(r.x + 4, r.y, w - 60, 30), label, stLabel);
+
+        // свитч
+        Rect sw = new Rect(r.xMax - 46, r.y + 5, 42, 20);
+        Fill(sw, val ? ColAccent : new Color(1, 1, 1, 0.12f));
+        Rect knob = new Rect(val ? sw.xMax - 20 : sw.x + 2, sw.y + 2, 16, 16);
+        Fill(knob, Color.white);
+
+        if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && r.Contains(Event.current.mousePosition))
+        {
+            val = !val;
+            Event.current.Use();
+        }
+        y += 34;
+    }
+
+    void RowSlider(ref float y, float pad, float w, string label, ref float val, float min, float max)
+    {
+        Rect r = new Rect(menuRect.x + pad, y, w, 44);
+        GUI.Label(new Rect(r.x + 4, r.y, w - 90, 22), label, stLabel);
+
+        var vs = new GUIStyle(stValue); vs.normal.textColor = ColAccent;
+        GUI.Label(new Rect(r.x, r.y, w - 4, 22), Mathf.RoundToInt(val).ToString(), vs);
+
+        Rect track = new Rect(r.x + 4, r.y + 26, w - 8, 6);
+        Fill(track, new Color(1, 1, 1, 0.1f));
+
+        float t = Mathf.InverseLerp(min, max, val);
+        Fill(new Rect(track.x, track.y, track.width * t, track.height), ColAccent);
+
+        Rect handle = new Rect(track.x + track.width * t - 7, track.y - 5, 14, 16);
+        Fill(handle, Color.white);
+
+        Event e = Event.current;
+        if (e.type == EventType.MouseDown && e.button == 0 && r.Contains(e.mousePosition))
+        {
+            float nt = Mathf.Clamp01((e.mousePosition.x - track.x) / track.width);
+            val = Mathf.Lerp(min, max, nt);
+            e.Use();
+        }
+        if (e.type == EventType.MouseDrag && e.button == 0 && r.Contains(e.mousePosition))
+        {
+            float nt = Mathf.Clamp01((e.mousePosition.x - track.x) / track.width);
+            val = Mathf.Lerp(min, max, nt);
+            e.Use();
+        }
+        y += 46;
+    }
+
+    void RowInt(ref float y, float pad, float w, string label, ref int val, int min, int max)
+    {
+        Rect r = new Rect(menuRect.x + pad, y, w, 32);
+        GUI.Label(new Rect(r.x + 4, r.y, w - 120, 32), label, stLabel);
+
+        var vs = new GUIStyle(stValue); vs.normal.textColor = ColAccent;
+
+        // минус
+        Rect minus = new Rect(r.xMax - 118, r.y + 3, 26, 26);
+        if (HoverButton(minus, new Color(1, 1, 1, 0.08f)))
+            val = Mathf.Clamp(val - Mathf.Max(1, (max - min) / 20), min, max);
+        GUI.Label(minus, "−", CenteredStyle(ColText, 14, true));
+
+        // значение
+        Rect vr = new Rect(r.xMax - 90, r.y, 60, 32);
+        GUI.Label(vr, val.ToString(), vs);
+
+        // плюс
+        Rect plus = new Rect(r.xMax - 30, r.y + 3, 26, 26);
+        if (HoverButton(plus, new Color(1, 1, 1, 0.08f)))
+            val = Mathf.Clamp(val + Mathf.Max(1, (max - min) / 20), min, max);
+        GUI.Label(plus, "+", CenteredStyle(ColText, 14, true));
+
+        y += 34;
+    }
+
+    void BindRow(ref float y, float pad, float w, string label, int bindId)
+    {
+        Rect r = new Rect(menuRect.x + pad, y, w, 30);
+        GUI.Label(new Rect(r.x + 4, r.y, w - 140, 30), label, stLabel);
+
+        bool waiting = pendingBindId == bindId;
+        string keyText = waiting ? "Нажми..." : GetBind(bindId).ToString();
+
+        Rect btn = new Rect(r.xMax - 128, r.y + 2, 124, 26);
+        Color bg = waiting ? ColAccent2 : new Color(1, 1, 1, 0.08f);
+        if (HoverButton(btn, bg) && !waiting)
+        {
+            pendingBindId = bindId;
+        }
+        GUI.Label(btn, keyText, CenteredStyle(Color.white, 12, true));
+
+        y += 34;
+    }
+
+    bool FlatButton(Rect r, string text, Color col)
+    {
+        bool hover = r.Contains(Event.current.mousePosition);
+        Fill(r, hover ? new Color(1, 1, 1, 0.1f) : new Color(1, 1, 1, 0.04f));
+        GUI.Label(r, text, CenteredStyle(col, 12, true));
+        if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && r.Contains(Event.current.mousePosition))
+        {
+            Event.current.Use();
+            return true;
+        }
+        return false;
+    }
+
+    bool GradientButton(Rect r, string text)
+    {
+        bool hover = r.Contains(Event.current.mousePosition);
+        GUI.DrawTexture(r, gradient, ScaleMode.StretchToFill);
+        if (hover) Fill(r, new Color(1, 1, 1, 0.12f));
+        else       Fill(r, new Color(0, 0, 0, 0.12f));
+        GUI.Label(r, text, CenteredStyle(Color.white, 13, true));
+        if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && r.Contains(Event.current.mousePosition))
+        {
+            Event.current.Use();
+            return true;
+        }
+        return false;
+    }
+
+    bool HoverButton(Rect r, Color bg)
+    {
+        bool hover = r.Contains(Event.current.mousePosition);
+        Fill(r, hover ? bg * 1.4f : bg);
+        return hover && Event.current.type == EventType.MouseDown && Event.current.button == 0
+               && r.Contains(Event.current.mousePosition) && (Event.current.Use() || true);
+    }
+
+    // ---- примитивы ----
+    void Fill(Rect r, Color c)
+    {
+        var old = GUI.color; GUI.color = c;
+        GUI.DrawTexture(r, white, ScaleMode.StretchToFill);
+        GUI.color = old;
+    }
+
+    void Outline(Rect r, Color c, float t)
+    {
+        Fill(new Rect(r.x, r.y, r.width, t), c);
+        Fill(new Rect(r.x, r.yMax - t, r.width, t), c);
+        Fill(new Rect(r.x, r.y, t, r.height), c);
+        Fill(new Rect(r.xMax - t, r.y, t, r.height), c);
+    }
+
+    GUIStyle CenteredStyle(Color c, int size, bool bold)
+    {
+        var s = new GUIStyle(GUI.skin.label);
+        s.alignment = TextAnchor.MiddleCenter;
+        s.fontSize = size;
+        s.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+        s.normal.textColor = c;
+        return s;
+    }
+}
